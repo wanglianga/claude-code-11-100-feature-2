@@ -62,16 +62,18 @@ export async function api(path, { method = 'GET', body, token } = {}) {
 
 export const ROLE_LABELS = {
   planner: '项目负责人',
-  picker: '领料员',
+  picker: '领料/工装员',
   cutter: '锯切员',
-  inspector: '余料验收员',
+  joiner: '拼接工',
+  inspector: '余料/接头验收员',
 }
 
 export const ROLE_HOME = {
   planner: '/requirements',
   picker: '/picking',
   cutter: '/cutting',
-  inspector: '/remnants',
+  joiner: '/splice',
+  inspector: '/splice',
 }
 
 export const BAR_STATUS = {
@@ -110,6 +112,26 @@ export const PICK_STATUS = {
   pending: { label: '待扫码确认', cls: 'amber' },
   confirmed: { label: '已锁定原材', cls: 'blue' },
   cancelled: { label: '已取消', cls: 'gray' },
+}
+
+export const SPLICE_STATUS = {
+  draft: { label: '草稿', cls: 'gray' },
+  approved: { label: '已批准', cls: 'blue' },
+  reserved: { label: '已预留', cls: 'amber' },
+  picked: { label: '已领取', cls: 'blue' },
+  glued: { label: '胶接·固化中', cls: 'amber' },
+  inspection_passed: { label: '接头验收通过', cls: 'green' },
+  inspection_failed: { label: '接头验收失败', cls: 'red' },
+  shipped: { label: '已发货', cls: 'green' },
+  expired: { label: '预留逾期', cls: 'gray' },
+  cancelled: { label: '已取消', cls: 'gray' },
+}
+
+export const ALLOC_STATE = {
+  reserved: { label: '已预留', cls: 'amber' },
+  picked: { label: '已领取', cls: 'blue' },
+  consumed: { label: '已耗用', cls: 'red' },
+  released: { label: '已释放', cls: 'gray' },
 }
 
 export const fmt = (n) => (n === null || n === undefined ? '—' : new Intl.NumberFormat('zh-CN').format(n))

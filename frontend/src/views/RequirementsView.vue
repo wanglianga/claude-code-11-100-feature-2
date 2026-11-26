@@ -84,6 +84,13 @@ function useExample() {
   toast.push('已填入题目例题：2500×2 + 1500×2，等级 A')
 }
 
+function useSpliceExample() {
+  form.project = '非承重装饰构件·拼接'
+  form.code = ''
+  form.lines = [{ length_mm: 3000, quantity: 1, grade: 'A', substitutable_grades: [] }]
+  toast.push('已填入拼接例题：3000×1（整材或拼接两条路线），等级 A', 'info')
+}
+
 onMounted(load)
 </script>
 
@@ -108,6 +115,7 @@ onMounted(load)
       <div class="card-head">
         <h3 class="grow">新建定尺需求</h3>
         <button class="btn sm ghost" @click="useExample">填入题目例题</button>
+        <button class="btn sm ghost" @click="useSpliceExample">填入拼接例题 3000×1</button>
       </div>
       <div class="card-body stack">
         <div class="grid g3">

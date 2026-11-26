@@ -29,9 +29,10 @@ async def current_user(
 
 ROLE_NAMES = {
     "planner": "项目负责人",
-    "picker": "领料员",
+    "picker": "领料员/工装员",
     "cutter": "锯切员",
-    "inspector": "余料验收员",
+    "joiner": "拼接工",
+    "inspector": "余料/接头验收员",
 }
 
 

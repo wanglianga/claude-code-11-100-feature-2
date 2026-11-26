@@ -11,11 +11,12 @@ const form = reactive({ username: '', password: '' })
 const error = ref('')
 
 const demo = [
-  { u: 'planner', p: 'planner123', name: '项目负责人·李工', role: '需求录入 / 排料比较 / 项目签收' },
-  { u: 'picker', p: 'picker123', name: '领料员·王师傅', role: '扫码领料 / 锁定物理原材' },
+  { u: 'planner', p: 'planner123', name: '项目负责人·李工', role: '需求录入 / 排料比较 / 拼接批准 / 项目签收' },
+  { u: 'picker', p: 'picker123', name: '领料/工装员·王师傅', role: '扫码领料 / 拼接用料预留与领取' },
   { u: 'picker2', p: 'picker123', name: '领料员·赵师傅', role: '第二领料员（并发演示）' },
   { u: 'cutter', p: 'cutter123', name: '锯切员·陈师傅', role: '开切 / 分刀报工 / 余料登记' },
-  { u: 'inspector', p: 'inspector123', name: '余料验收员·周工', role: '余料实测 / 可回用判定' },
+  { u: 'joiner', p: 'joiner123', name: '拼接工·吴师傅', role: '拼接胶接 / 固化计时' },
+  { u: 'inspector', p: 'inspector123', name: '余料/接头验收员·周工', role: '余料实测 / 接头验收' },
 ]
 
 async function submit() {

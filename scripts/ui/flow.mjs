@@ -1,7 +1,11 @@
 import { chromium } from 'playwright'
 const B = process.env.APP_BASE || 'http://127.0.0.1:8000'
 const OUT = process.env.OUT_DIR || 'ui-shots'
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] })
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'],
+  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
+})
 const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
 const page = await ctx.newPage()
 const errs = []

@@ -26,6 +26,16 @@ services:
       CUTPLAN_KERF_MM: "5"
       CUTPLAN_REMNANT_MIN_MM: "1000"
       CUTPLAN_REUSE_EXTRA_ALLOWANCE_MM: "2000"
+      CUTPLAN_SPLICE_NET_LENGTH_MM: "3000"
+      CUTPLAN_SPLICE_MAX_JOINTS: "1"
+      CUTPLAN_SPLICE_DEFAULT_COMMITMENT: "approval_reserve"
+      CUTPLAN_SPLICE_LAP_MM: "100"
+      CUTPLAN_SPLICE_MIN_SEGMENT_MM: "600"
+      CUTPLAN_SPLICE_FORBIDDEN_START_MM: "1400"
+      CUTPLAN_SPLICE_FORBIDDEN_END_MM: "1600"
+      CUTPLAN_SPLICE_CURE_MINUTES: "30"
+      # 演示开关：允许一键把固化计时推进到完成；默认关闭。
+      CUTPLAN_DEMO_TIME_TRAVEL: "1"
     depends_on:
       db:
         condition: service_healthy

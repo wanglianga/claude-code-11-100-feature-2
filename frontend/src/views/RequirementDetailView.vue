@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import PlanCard from '../components/PlanCard.vue'
-import { api, fmt, PLAN_STATUS, PICK_STATUS, PIECE_STATUS } from '../lib/api'
+import { api, fmt, PLAN_STATUS, PICK_STATUS, PIECE_STATUS, SPLICE_STATUS } from '../lib/api'
 import { useAuth, useToast } from '../stores'
 
 const route = useRoute()
@@ -185,6 +185,9 @@ onMounted(load)
           <p class="small" style="margin-top:6px">
             「生成排料方案」会同时产出少领料优先与余料回用优先两套逐根切割方案，并列出多领长度与代价。
           </p>
+          <p class="small" style="margin-top:6px" v-if="data.splice_orders?.length">
+            本需求也可通过「拼接制造」用已验收短料搭接完成（见下方拼接工单）。
+          </p>
         </div>
       </div>
     </div>
@@ -324,5 +327,34 @@ onMounted(load)
         </div>
       </div>
     </template>
+
+      <div v-if="data.splice_orders?.length" class="card" style="margin-top:16px">
+        <div class="card-head">
+          <h3 class="grow">拼接工单（本需求）</h3>
+          <span class="tag outline">{{ data.splice_orders.length }}</span>
+        </div>
+        <div class="card-body tight">
+          <table>
+            <thead><tr><th>工单</th><th>段序</th><th>成品净长</th><th>接头</th><th>固化/验收</th><th>状态</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="o in data.splice_orders" :key="o.id">
+                <td class="mono small">{{ o.code }}</td>
+                <td class="small mono">{{ o.segments.map(s => s.tag).join(' + ') }}</td>
+                <td class="mono">{{ o.net_length_mm }} mm</td>
+                <td class="mono small">{{ (o.joints || []).map(j => `${j.start_mm}–${j.end_mm}`).join(', ') || '—' }}</td>
+                <td class="tiny muted">
+                  <span v-if="o.timing.glued_at">固化 {{ o.timing.cure_minutes }} 分</span>
+                  <span v-else>—</span>
+                  <span v-if="o.lifecycle.inspection_passed" style="color:#1a7f5a"> · 接头验收通过</span>
+                  <span v-else-if="o.lifecycle.inspection_failed" style="color:#b3261e"> · 接头验收失败</span>
+                </td>
+                <td><span class="tag" :class="(SPLICE_STATUS[o.status] || {}).cls">{{ (SPLICE_STATUS[o.status] || {}).label }}</span></td>
+                <td style="text-align:right"><router-link class="btn sm" to="/splice">去拼接制造</router-link></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
   </div>
 </template>

@@ -35,6 +35,12 @@ from ..security import create_token, verify_password
 router = APIRouter(prefix="/api")
 
 
+def settings_default_commitment() -> str:
+    from ..config import settings
+
+    return settings.splice_default_commitment
+
+
 def _conflict(exc: DomainError) -> HTTPException:
     return HTTPException(
         status_code=409,
@@ -318,6 +324,10 @@ async def get_requirement(
                 "signed": deliveries.get(p.id).accepted if deliveries.get(p.id) else None,
             }
             for p in pieces
+        ],
+        "splice_orders": [
+            splice_service.order_public_dict(o)
+            for o in await splice_service.list_orders(db, requirement_id=requirement_id)
         ],
         "progress": progress,
     }
@@ -850,3 +860,303 @@ async def list_users(db: AsyncSession = Depends(get_db), user: User = Depends(cu
     users = (await db.scalars(select(User).order_by(User.id))).all()
     return {"users": [{"id": u.id, "username": u.username, "display_name": u.display_name,
                        "role": role_value(u.role)} for u in users]}
+
+
+# ------------------------------------------------------------- splice manufacturing
+#
+# 拼接：实际短料 → 段序/裁短 → 成品净长/搭接覆盖/接头数/连接件 → 客户确认有接头外观
+# → 生成工单 → 批准（按协议预留或临领锁定）→ 领取 → 胶接（固化 30 分钟）→ 接头验收 → 发货。
+# 产品规则由客户虚构确认，服务端硬校验，前端不得改写。
+
+from datetime import datetime  # noqa: E402
+
+from ..services import splice as splice_service  # noqa: E402
+
+
+@router.get("/splice/catalog")
+async def splice_catalog(db: AsyncSession = Depends(get_db), user: User = Depends(current_user)):
+    short_stock = await splice_service.list_accepted_short_stock(db)
+    connectors = await splice_service.list_connectors(db)
+    return {
+        "rules": splice_service.rules_dict(),
+        "policies": [
+            {"key": "approval_reserve", "label": splice_service.POLICY_LABELS["approval_reserve"],
+             "desc": "方案获批后一次预留短料与连接件至约定开工时刻；逾期未领释放未领部分并通知重排。"
+                     "车间更易按批准时刻开工，但会挡住其他可马上加工的订单。"},
+            {"key": "allot_on_pick", "label": splice_service.POLICY_LABELS["allot_on_pick"],
+             "desc": "获批只保存不占料的方案，工装员领取时再同时锁定全部材料。减少闲置预留，"
+                     "但获批方案可能因短料先被使用而失去可执行性。"},
+        ],
+        "short_stock": [
+            {"bar_id": b.id, "tag": b.tag, "material": b.material, "grade": b.grade,
+             "measured_length_mm": b.measured_length_mm, "status": b.status,
+             "location": b.location, "note": b.note}
+            for b in short_stock
+        ],
+        "connectors": [
+            {"id": c.id, "code": c.code, "material": c.material, "name": c.name,
+             "unit_qty": c.unit_qty, "reserved_qty": c.reserved_qty,
+             "consumed_qty": c.consumed_qty, "available_qty": c.available_qty}
+            for c in connectors
+        ],
+    }
+
+
+class SpliceEvaluateIn(BaseModel):
+    requirement_id: int | None = None
+    requirement_line_id: int | None = None
+    segment_bar_ids: list[int]
+    segment_net_lengths: list[int] | None = None
+    material: str | None = None
+    grade: str | None = None
+    allowed_grades: list[str] | None = None
+    connector_material: str | None = None
+
+
+@router.post("/splice/evaluate")
+async def splice_evaluate(body: SpliceEvaluateIn, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(current_user)):
+    try:
+        return await splice_service.evaluate(
+            db, requirement_id=body.requirement_id,
+            segment_bar_ids=body.segment_bar_ids,
+            segment_net_lengths=body.segment_net_lengths,
+            material=body.material, grade=body.grade, allowed_grades=body.allowed_grades,
+            connector_material=body.connector_material,
+            requirement_line_id=body.requirement_line_id,
+        )
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+
+
+class SpliceCreateIn(BaseModel):
+    requirement_id: int
+    requirement_line_id: int | None = None
+    segment_bar_ids: list[int]
+    segment_net_lengths: list[int] | None = None
+    material: str | None = None
+    grade: str | None = None
+    allowed_grades: list[str] | None = None
+    connector_material: str | None = None
+    commitment_policy: str | None = None  # 缺省取 CUTPLAN_SPLICE_DEFAULT_COMMITMENT
+    planned_start_at: datetime | None = None
+    customer_accepted_joint_look: bool = False
+    customer_accept_note: str = ""
+
+
+@router.post("/splice/orders")
+async def splice_create(body: SpliceCreateIn, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(require_roles("planner"))):
+    try:
+        order = await splice_service.create_order(
+            db, requirement_id=body.requirement_id,
+            requirement_line_id=body.requirement_line_id,
+            segment_bar_ids=body.segment_bar_ids,
+            segment_net_lengths=body.segment_net_lengths,
+            material=body.material, grade=body.grade, allowed_grades=body.allowed_grades,
+            connector_material=body.connector_material,
+            commitment_policy=body.commitment_policy or settings_default_commitment(),
+            planned_start_at=body.planned_start_at,
+            customer_accepted_joint_look=body.customer_accepted_joint_look,
+            customer_accept_note=body.customer_accept_note,
+            user=user,
+        )
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    loaded = await splice_service.load_order(db, order.id)
+    return splice_service.order_public_dict(loaded)
+
+
+@router.get("/splice/orders")
+async def splice_orders(requirement_id: int | None = None, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(current_user)):
+    orders = await splice_service.list_orders(db, requirement_id=requirement_id)
+    return {"orders": [splice_service.order_public_dict(o) for o in orders]}
+
+
+@router.get("/splice/orders/{order_id}")
+async def splice_order(order_id: int, db: AsyncSession = Depends(get_db),
+                       user: User = Depends(current_user)):
+    try:
+        order = await splice_service.load_order(db, order_id)
+    except DomainError as exc:
+        raise HTTPException(404, exc.message)
+    return splice_service.order_public_dict(order)
+
+
+class SpliceReviseIn(BaseModel):
+    segment_bar_ids: list[int]
+    segment_net_lengths: list[int] | None = None
+    connector_material: str | None = None
+    customer_accept_note: str = "改料后客户仍确认有接头外观"
+
+
+@router.post("/splice/orders/{order_id}/revise")
+async def splice_revise(order_id: int, body: SpliceReviseIn, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(require_roles("planner"))):
+    try:
+        order = await splice_service.revise_order(
+            db, order_id, segment_bar_ids=body.segment_bar_ids,
+            segment_net_lengths=body.segment_net_lengths,
+            connector_material=body.connector_material,
+            customer_accepted_joint_look=True,
+            customer_accept_note=body.customer_accept_note,
+            user=user,
+        )
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    loaded = await splice_service.load_order(db, order.id)
+    return splice_service.order_public_dict(loaded)
+
+
+@router.post("/splice/orders/{order_id}/approve")
+async def splice_approve(order_id: int, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_roles("planner"))):
+    try:
+        result = await splice_service.approve_order(db, order_id, user)
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    order = await splice_service.load_order(db, result["order"].id)
+    return {
+        "status": order.status,
+        "already": result["already"],
+        "reservation": result.get("reservation"),
+        "order": splice_service.order_public_dict(order),
+    }
+
+
+@router.post("/splice/orders/{order_id}/reserve")
+async def splice_reserve(order_id: int, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_roles("planner", "picker"))):
+    try:
+        result = await splice_service.reserve_order(db, order_id, user)
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    order = await splice_service.load_order(db, order_id)
+    return {"reservation": result, "order": splice_service.order_public_dict(order)}
+
+
+@router.post("/splice/orders/{order_id}/pick")
+async def splice_pick(order_id: int, db: AsyncSession = Depends(get_db),
+                      user: User = Depends(require_roles("picker"))):
+    try:
+        result = await splice_service.pick_order(db, order_id, user)
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    order = await splice_service.load_order(db, order_id)
+    return {**result, "order": splice_service.order_public_dict(order)}
+
+
+class GlueIn(BaseModel):
+    idempotency_key: str
+    note: str = ""
+
+
+@router.post("/splice/orders/{order_id}/glue")
+async def splice_glue(order_id: int, body: GlueIn, db: AsyncSession = Depends(get_db),
+                      user: User = Depends(require_roles("joiner", "cutter"))):
+    try:
+        result = await splice_service.glue_order(
+            db, order_id, idempotency_key=body.idempotency_key, note=body.note, user=user,
+        )
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result
+
+
+class SpliceInspectIn(BaseModel):
+    passed: bool
+    idempotency_key: str
+    note: str = ""
+
+
+@router.post("/splice/orders/{order_id}/inspect")
+async def splice_inspect(order_id: int, body: SpliceInspectIn, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_roles("inspector"))):
+    try:
+        result = await splice_service.inspect_order(
+            db, order_id, passed=body.passed, idempotency_key=body.idempotency_key,
+            note=body.note, user=user,
+        )
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result
+
+
+class ShipIn(BaseModel):
+    note: str = ""
+
+
+@router.post("/splice/orders/{order_id}/ship")
+async def splice_ship(order_id: int, body: ShipIn | None = None, db: AsyncSession = Depends(get_db),
+                      user: User = Depends(require_roles("planner", "picker"))):
+    try:
+        result = await splice_service.ship_order(db, order_id, user=user, note=(body.note if body else ""))
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result
+
+
+class SpliceCancelIn(BaseModel):
+    reason: str = ""
+
+
+@router.post("/splice/orders/{order_id}/cancel")
+async def splice_cancel(order_id: int, body: SpliceCancelIn, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(require_roles("planner", "picker"))):
+    try:
+        result = await splice_service.cancel_order(db, order_id, reason=body.reason or "未说明原因", user=user)
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result
+
+
+class SpliceExpireIn(BaseModel):
+    reason: str = "约定开工时刻已过，未领取"
+    force: bool = False
+
+
+@router.post("/splice/orders/{order_id}/expire")
+async def splice_expire(order_id: int, body: SpliceExpireIn | None = None, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(require_roles("planner", "picker"))):
+    try:
+        result = await splice_service.expire_order(
+            db, order_id, reason=(body.reason if body else "约定开工时刻已过，未领取"),
+            user=user, force=bool(body and body.force),
+        )
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result
+
+
+@router.post("/splice/orders/{order_id}/demo-advance-cure")
+async def splice_demo_advance_cure(order_id: int, db: AsyncSession = Depends(get_db),
+                                   user: User = Depends(require_roles("planner", "joiner"))):
+    try:
+        result = await splice_service.demo_advance_cure(db, order_id, user=user)
+        await db.commit()
+    except DomainError as exc:
+        await db.rollback()
+        raise _conflict(exc) from exc
+    return result

@@ -15,6 +15,8 @@ const routes = [
     meta: { title: '分刀报工' } },
   { path: '/cutting/:id', name: 'job', component: () => import('./views/CutJobView.vue'),
     meta: { title: '锯切作业' } },
+  { path: '/splice', name: 'splice', component: () => import('./views/SpliceView.vue'),
+    meta: { title: '拼接制造与验收' } },
   { path: '/remnants', name: 'remnants', component: () => import('./views/RemnantsView.vue'),
     meta: { title: '余料验收' } },
   { path: '/handover', name: 'handover', component: () => import('./views/HandoverView.vue'),

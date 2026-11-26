@@ -234,6 +234,7 @@ async def bar_snapshot_dict(db: AsyncSession, bar: Bar) -> dict:
         "status": bar.status,
         "location": bar.location,
         "note": bar.note,
+        "short_stock_accepted": bool(bar.short_stock_accepted),
         "active_pick_ticket_id": active_pick.ticket_id if active_pick else None,
         "cut_jobs": [
             {

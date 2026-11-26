@@ -52,6 +52,7 @@ async def meta():
         "kerf_mm": settings.kerf_mm,
         "remnant_min_mm": settings.remnant_min_mm,
         "reuse_extra_allowance_mm": settings.reuse_extra_allowance_mm,
+        "demo_time_travel": settings.demo_time_travel,
         "grades": list(GRADES),
         "strategies": [
             {"key": "min_material", "label": "少领料优先",

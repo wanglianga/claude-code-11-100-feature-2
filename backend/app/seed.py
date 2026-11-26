@@ -4,7 +4,7 @@ from __future__ import annotations
 from sqlalchemy import select
 
 from .db import SessionLocal
-from .models import Bar, BarStatus, User
+from .models import Bar, BarStatus, SpliceConnector, User
 from .security import hash_password
 
 DEMO_USERS = [
@@ -12,7 +12,8 @@ DEMO_USERS = [
     ("picker", "领料员·王师傅", "picker", "picker123"),
     ("picker2", "领料员·赵师傅", "picker", "picker123"),
     ("cutter", "锯切员·陈师傅", "cutter", "cutter123"),
-    ("inspector", "余料验收员·周工", "inspector", "inspector123"),
+    ("joiner", "拼接工·吴师傅", "joiner", "joiner123"),
+    ("inspector", "余料/接头验收员·周工", "inspector", "inspector123"),
 ]
 
 # tag, material, grade, nominal, measured, defect zones, location, note
@@ -51,6 +52,24 @@ DEMO_BARS = [
     ("Y-A-6061-01", "6061铝管", "A", 6000, 6000, [], "L-01-01", "其他材质，排料不得混用"),
 ]
 
+# 已验收短料（经余料验收或客户书面确认后才可进入拼接候选）。
+# 原题例：1900 + 1200 搭接 100 = 3000，接头 1800–1900，避开 1400–1600 禁接区。
+DEMO_SHORT_STOCK = [
+    ("S-Q235-1900-01", "Q235方钢", "A", 1900, "RM-SPL-1900", "已验收短料：例题拼接首段"),
+    ("S-Q235-1900-02", "Q235方钢", "A", 1900, "RM-SPL-1900B", "已验收短料：第二单争用同一长度演示"),
+    ("S-Q235-1200-01", "Q235方钢", "A", 1200, "RM-SPL-1200", "已验收短料：例题拼接次段"),
+    # 反例会用到：1600 + 1500，接头落在 1500–1600 禁接区，不得批准
+    ("S-Q235-1600-01", "Q235方钢", "A", 1600, "RM-SPL-1600", "已验收短料：禁接区反例段"),
+    ("S-Q235-1500-01", "Q235方钢", "A", 1500, "RM-SPL-1500", "已验收短料：禁接区反例段"),
+    ("S-Q235-2000-01", "Q235方钢", "A", 2000, "RM-SPL-2000", "已验收短料：可换序候选"),
+    ("S-Q235-1100-01", "Q235方钢", "A", 1100, "RM-SPL-1100", "已验收短料：可换序候选"),
+]
+
+DEMO_CONNECTORS = [
+    ("CN-Q235-01", "Q235方钢", "搭接连接件 Q235", 40, "拼接用，按接头数 1:1 领用"),
+    ("CN-6061-01", "6061铝管", "搭接连接件 6061", 20, "铝管专用；材质不匹配不得互换"),
+]
+
 
 async def seed_if_empty() -> None:
     async with SessionLocal() as db:
@@ -80,6 +99,32 @@ async def seed_if_empty() -> None:
                     location=loc,
                     status=BarStatus.AVAILABLE,
                     note=note,
+                )
+            )
+        for tag, material, grade, measured, source_code, note in DEMO_SHORT_STOCK:
+            if tag in existing_tags:
+                continue
+            db.add(
+                Bar(
+                    tag=tag,
+                    material=material,
+                    grade=grade,
+                    nominal_length_mm=measured,
+                    measured_length_mm=measured,
+                    defect_zones=[],
+                    location="S-RM-01",
+                    status=BarStatus.AVAILABLE,
+                    short_stock_accepted=True,
+                    note=f"{note}（来源 {source_code}，已验收，仅可拼接使用）",
+                )
+            )
+        existing_connectors = set((await db.scalars(select(SpliceConnector.code))).all())
+        for code, material, name, qty, note in DEMO_CONNECTORS:
+            if code in existing_connectors:
+                continue
+            db.add(
+                SpliceConnector(
+                    code=code, material=material, name=name, unit_qty=qty, note=note,
                 )
             )
         await db.commit()

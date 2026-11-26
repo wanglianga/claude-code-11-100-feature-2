@@ -31,9 +31,10 @@ GRADES = ("A", "B", "C")
 
 class Role(str, enum.Enum):
     PLANNER = "planner"       # 项目负责人 / 工艺员：录入需求、比较方案、签收
-    PICKER = "picker"         # 领料员：扫码领料
+    PICKER = "picker"         # 领料员 / 工装员：扫码领料、领取拼接物料
     CUTTER = "cutter"         # 锯切员：开切、分刀报工
-    INSPECTOR = "inspector"   # 余料验收员
+    JOINER = "joiner"         # 拼接工：胶接报工、固化计时
+    INSPECTOR = "inspector"   # 余料/接头验收员
 
 
 class BarStatus(str, enum.Enum):
@@ -74,6 +75,32 @@ class RemnantStatus(str, enum.Enum):
     SCRAPPED = "scrapped"
 
 
+class SpliceStatus(str, enum.Enum):
+    """拼接到成品的状态机。
+
+    获批（客户确认外观有接头）→ 预留（一次锁定全部短料与连接件）→
+    已领（工装员领取）→ 胶接（开始固化计时）→ 验收 → 发货。
+    """
+
+    DRAFT = "draft"
+    APPROVED = "approved"
+    RESERVED = "reserved"
+    PICKED = "picked"
+    GLUED = "glued"
+    INSPECTION_PASSED = "inspection_passed"
+    INSPECTION_FAILED = "inspection_failed"
+    SHIPPED = "shipped"
+    EXPIRED = "expired"          # 预留逾期，未领部分已释放并通知重排
+    CANCELLED = "cancelled"
+
+
+class AllocationState(str, enum.Enum):
+    RESERVED = "reserved"
+    PICKED = "picked"
+    CONSUMED = "consumed"
+    RELEASED = "released"
+
+
 class Bar(Base):
     """A physical raw bar with a physical tag number."""
 
@@ -90,6 +117,9 @@ class Bar(Base):
     location: Mapped[str] = mapped_column(String(80), default="A-01")
     status: Mapped[str] = mapped_column(Enum(BarStatus, native_enum=False, length=20), default=BarStatus.AVAILABLE)
     source_remnant_id: Mapped[int | None] = mapped_column(ForeignKey("remnants.id"), nullable=True)
+    # 已验收短料：只有经余料验收（或客户书面确认）的短料才允许进入拼接候选。
+    # 完整整材（整材路线）不使用该标记。
+    short_stock_accepted: Mapped[bool] = mapped_column(Boolean, default=False)
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -350,6 +380,153 @@ class ReworkTask(Base):
     status: Mapped[str] = mapped_column(String(20), default="open")  # open|planned|closed
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SpliceConnector(Base):
+    """连接件库存（按材质），拼接必须按材质匹配。"""
+
+    __tablename__ = "splice_connectors"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    material: Mapped[str] = mapped_column(String(40), index=True)
+    name: Mapped[str] = mapped_column(String(80), default="搭接连接件")
+    unit_qty: Mapped[int] = mapped_column(Integer, default=20)     # 入库数
+    reserved_qty: Mapped[int] = mapped_column(Integer, default=0)  # 拼接预留占用
+    consumed_qty: Mapped[int] = mapped_column(Integer, default=0)  # 已实际领用
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    @property
+    def available_qty(self) -> int:
+        return max(0, self.unit_qty - self.reserved_qty - self.consumed_qty)
+
+
+class SpliceOrder(Base):
+    """拼接制造申请/工单。整件净长、搭接接头、段序、连接件与固化验收全部落库。"""
+
+    __tablename__ = "splice_orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    requirement_id: Mapped[int] = mapped_column(ForeignKey("requirements.id"), index=True)
+    requirement_line_id: Mapped[int | None] = mapped_column(ForeignKey("requirement_lines.id"), nullable=True)
+    status: Mapped[str] = mapped_column(
+        Enum(SpliceStatus, native_enum=False, length=24), default=SpliceStatus.DRAFT
+    )
+    # ---- 产品规则（虚构客户确认，服务端硬校验） ----
+    net_length_mm: Mapped[int] = mapped_column(Integer, default=3000)
+    max_joints: Mapped[int] = mapped_column(Integer, default=1)
+    lap_mm: Mapped[int] = mapped_column(Integer, default=100)          # 搭接长度
+    min_segment_mm: Mapped[int] = mapped_column(Integer, default=600)  # 每段净长下限
+    forbidden_start_mm: Mapped[int] = mapped_column(Integer, default=1400)
+    forbidden_end_mm: Mapped[int] = mapped_column(Integer, default=1600)
+    cure_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    # ---- 实际选择 ----
+    material: Mapped[str] = mapped_column(String(40), default="Q235方钢")
+    grade: Mapped[str] = mapped_column(String(4), default="A")
+    connector_material: Mapped[str] = mapped_column(String(40), default="")
+    planned_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    strategy: Mapped[str] = mapped_column(String(24), default="splice")   # splice | whole_bar
+    # ---- 客户确认外观（有接头） ----
+    customer_accepted_joint_look: Mapped[bool] = mapped_column(Boolean, default=False)
+    customer_accept_note: Mapped[str] = mapped_column(Text, default="")
+    customer_accept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # ---- 计算/证据 ----
+    computed: Mapped[dict] = mapped_column(JSON, default=dict)
+    evidence: Mapped[dict] = mapped_column(JSON, default=dict)
+    whole_bar_source: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 拼接产出的成品（固化+接头验收通过后成为可签收成品，可回查全部来源）
+    piece_id: Mapped[int | None] = mapped_column(ForeignKey("pieces.id"), nullable=True)
+    # ---- 内部用料承诺（预留策略协议，二选一） ----
+    commitment_policy: Mapped[str] = mapped_column(String(24), default="approval_reserve")
+    commit_deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    picked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # ---- 胶接/固化/验收 ----
+    glued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cure_done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    inspection_note: Mapped[str] = mapped_column(Text, default="")
+    # 撤单只进成品处置，不得把已用短料自动归还为未用库存
+    disposition: Mapped[str] = mapped_column(String(40), default="")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    approved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    requirement: Mapped[Requirement] = relationship(lazy="selectin")
+    segments: Mapped[list[SpliceSegment]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", lazy="selectin", order_by="SpliceSegment.seq"
+    )
+    allocations: Mapped[list[JointAllocation]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", lazy="selectin", order_by="JointAllocation.id"
+    )
+
+
+class SpliceSegment(Base):
+    """拼接段序：每段的实际短料、成品内净长、成品内覆盖区间、搭接方向。"""
+
+    __tablename__ = "splice_segments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("splice_orders.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    bar_id: Mapped[int] = mapped_column(ForeignKey("bars.id"), index=True)
+    net_length_mm: Mapped[int] = mapped_column(Integer)       # 段净长（不含搭接）
+    finished_start_mm: Mapped[int] = mapped_column(Integer)   # 成品内起点
+    finished_end_mm: Mapped[int] = mapped_column(Integer)     # 成品内终点（含搭接覆盖）
+    lap_from_previous_mm: Mapped[int] = mapped_column(Integer, default=0)
+    joint_start_mm: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 本段与下一段接头在成品内的覆盖起点
+    joint_end_mm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    connector_serial: Mapped[str] = mapped_column(String(60), default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    order: Mapped[SpliceOrder] = relationship(back_populates="segments", lazy="selectin")
+    bar: Mapped[Bar] = relationship(lazy="selectin")
+
+
+class JointAllocation(Base):
+    """一次拼接对物料/连接件的实际占用记录，也是“可回查来源”的证据。"""
+
+    __tablename__ = "joint_allocations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("splice_orders.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))          # short_bar | connector
+    bar_id: Mapped[int | None] = mapped_column(ForeignKey("bars.id"), nullable=True)
+    connector_id: Mapped[int | None] = mapped_column(ForeignKey("splice_connectors.id"), nullable=True)
+    quantity: Mapped[int] = mapped_column(Integer, default=1)
+    state: Mapped[str] = mapped_column(
+        Enum(AllocationState, native_enum=False, length=20), default=AllocationState.RESERVED
+    )
+    reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    picked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+    order: Mapped[SpliceOrder] = relationship(back_populates="allocations", lazy="selectin")
+    bar: Mapped[Bar] = relationship(lazy="selectin")
+    connector: Mapped[SpliceConnector] = relationship(lazy="selectin")
+
+
+class JointReport(Base):
+    """接头验收 / 胶接报工记录（幂等）。"""
+
+    __tablename__ = "joint_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("splice_orders.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))          # glue | inspection
+    idempotency_key: Mapped[str] = mapped_column(String(80))
+    passed: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("order_id", "kind", "idempotency_key", name="uq_joint_report_idem"),
+    )
 
 
 class User(Base):

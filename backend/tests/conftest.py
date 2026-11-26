@@ -50,5 +50,6 @@ async def tokens(client):
         "picker": await login("picker", "picker123"),
         "picker2": await login("picker2", "picker123"),
         "cutter": await login("cutter", "cutter123"),
+        "joiner": await login("joiner", "joiner123"),
         "inspector": await login("inspector", "inspector123"),
     }

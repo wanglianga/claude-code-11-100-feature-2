@@ -88,7 +88,7 @@ onMounted(load)
           <div v-if="!bars.length" class="empty small">没有匹配的原材。</div>
           <table v-else>
             <thead>
-              <tr><th>物理编号</th><th>材质/等级</th><th>标称</th><th>实测</th><th>禁切区</th><th>状态</th><th>来源</th><th></th></tr>
+              <tr><th>物理编号</th><th>材质/等级</th><th>标称</th><th>实测</th><th>禁切区</th><th>状态</th><th>拼接短料</th><th>来源</th><th></th></tr>
             </thead>
             <tbody>
               <tr v-for="b in bars" :key="b.id">
@@ -106,11 +106,15 @@ onMounted(load)
                   <span v-else class="muted">—</span>
                 </td>
                 <td><span class="tag" :class="(BAR_STATUS[b.status] || {}).cls">{{ (BAR_STATUS[b.status] || {}).label }}</span></td>
+                <td>
+                  <span v-if="b.short_stock_accepted" class="tag green">可拼接短料</span>
+                  <span v-else class="tiny muted">整材</span>
+                </td>
                 <td class="tiny muted">{{ b.note || '—' }}</td>
                 <td style="text-align:right"><button class="btn sm ghost" @click="openBar = openBar === b.id ? null : b.id">明细</button></td>
               </tr>
               <tr v-if="openBar">
-                <td colspan="8" style="background:#fafbfd">
+                <td colspan="9" style="background:#fafbfd">
                   <div v-if="!bars.find(x => x.id === openBar)" />
                   <template v-else>
                     <div v-for="b in [bars.find(x => x.id === openBar)]" :key="b.id">

@@ -8,6 +8,7 @@ frontend/.npm-cache/
 .env
 scripts/ui/node_modules/
 scripts/ui/ui-shots/
+scripts/ui/ui-shots-splice/
 # Generated/runtime files excluded from GSB delivery
 **/target/
 **/.gradle/

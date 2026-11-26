@@ -451,6 +451,8 @@ async def accept_remnant(
             location="A-RM",
             status=BarStatus.AVAILABLE,
             source_remnant_id=remnant.id,
+            # 验收合格的余料同时登记为「已验收短料」，可进入拼接候选
+            short_stock_accepted=True,
             note=f"由余料 {remnant.code} 验收转入（原材 {remnant.origin_bar.tag}）",
         )
         db.add(new_bar)
